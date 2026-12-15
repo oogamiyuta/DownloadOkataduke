@@ -1,0 +1,8 @@
+ダウンロードお片付け プレビュー例(架空のサンプル)
+対象フォルダ: C:\Users\sample\Downloads
+分類先フォルダ: C:\Users\sample\Downloads
+photo.png -> 画像\photo.png (移動)
+movie.mp4 -> 動画\movie.mp4 (移動)
+report.pdf -> 文書\report.pdf (移動)
+setup.msi -> インストーラー\setup.msi (移動)
+data.zip.crdownload -> (スキップ: ダウンロード途中)
