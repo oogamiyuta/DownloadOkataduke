@@ -22,7 +22,11 @@ Public Module SelfTestRunner
         Directory.CreateDirectory(work)
 
         TestClassify()
+        TestExtensionRules(work)
         TestPlan(work)
+        TestPreviewExclusion(work)
+        TestInUseAndRetry(work)
+        TestMoveHistory(work)
         TestExecuteAndUndo(work)
         TestCollision(work)
         TestInvalidInput(work)
@@ -120,6 +124,191 @@ Public Module SelfTestRunner
         Check("計画 新しいファイルは対象外", newFile.Action = PlanAction.SkipTooNew)
         Check("計画 古いファイルは対象",
               agePlan.First(Function(p) p.FileName = "a.png").Action = PlanAction.Move)
+    End Sub
+
+
+    ' ---------- 拡張子ルール編集・保存 ----------
+
+    Private Sub TestExtensionRules(work As String)
+        Dim rules = New List(Of ExtensionRule) From {
+            New ExtensionRule With {.Extension = "psd",
+                                    .DestinationSubfolder = "デザイン素材"},
+            New ExtensionRule With {.Extension = ".PNG",
+                                    .DestinationSubfolder = "スクリーンショット"},
+            New ExtensionRule With {.Extension = ".zip",
+                                    .DestinationSubfolder = "使わない",
+                                    .Enabled = False}}
+        CheckEqual("拡張子ルール ドットなし指定", "デザイン素材",
+                   ExtensionRuleEngine.ResolveSubfolder("design.psd", rules))
+        CheckEqual("拡張子ルール 大文字小文字無視", "スクリーンショット",
+                   ExtensionRuleEngine.ResolveSubfolder("photo.png", rules))
+        Check("拡張子ルール 無効は使わない",
+              ExtensionRuleEngine.ResolveSubfolder("data.zip", rules) Is Nothing)
+        Check("拡張子ルール 一致なしはNothing",
+              ExtensionRuleEngine.ResolveSubfolder("movie.mp4", rules) Is Nothing)
+        CheckEqual("拡張子ルール 分類への反映", "デザイン素材",
+                   Classifier.Classify("design.psd", rules))
+        CheckEqual("拡張子ルール 一致なしは標準分類", "動画",
+                   Classifier.Classify("movie.mp4", rules))
+        Check("拡張子ルール 検証OK", ExtensionRuleEngine.Validate(rules).Count = 0)
+        Dim bad = New List(Of ExtensionRule) From {
+            New ExtensionRule With {.Extension = ".png",
+                                    .DestinationSubfolder = "..\外"},
+            New ExtensionRule With {.Extension = ".png",
+                                    .DestinationSubfolder = "画像"}}
+        Check("拡張子ルール 逸脱・重複を検出",
+              ExtensionRuleEngine.Validate(bad).Count >= 2)
+        Check("拡張子ルール 絶対パス拒否",
+              Not ExtensionRuleEngine.IsSafeSubfolder("C:\Sample"))
+        Check("拡張子ルール 入れ子フォルダ可",
+              ExtensionRuleEngine.IsSafeSubfolder("仕事\請求書"))
+        Check("拡張子ルール 既定ルールあり",
+              ExtensionRuleEngine.DefaultRules().Count >= 10)
+
+        ' 計画への反映と設定保存往復
+        Dim src = Path.Combine(work, "ext-src")
+        Dim dest = Path.Combine(work, "ext-dest")
+        MakeFile(src, "design.psd", "psd")
+        MakeFile(src, "photo.png", "png")
+        Dim options As New OrganizeOptions With {
+            .DestinationRoot = dest, .ExtensionRules = rules}
+        Dim plan = Planner.BuildPlan(src, options, DateTime.Now)
+        CheckEqual("拡張子ルール 計画の移動先",
+                   Path.Combine(dest, "デザイン素材", "design.psd"),
+                   plan.First(Function(i) i.FileName = "design.psd").DestinationPath)
+        CheckEqual("拡張子ルール 計画の移動先2",
+                   Path.Combine(dest, "スクリーンショット", "photo.png"),
+                   plan.First(Function(i) i.FileName = "photo.png").DestinationPath)
+    End Sub
+
+    ' ---------- プレビュー個別除外 ----------
+
+    Private Sub TestPreviewExclusion(work As String)
+        Dim src = Path.Combine(work, "excl-src")
+        Dim dest = Path.Combine(work, "excl-dest")
+        Dim journalDir = Path.Combine(work, "excl-journal")
+        MakeFile(src, "keep.png", "keep")
+        MakeFile(src, "move.pdf", "move")
+        Dim plan = Planner.BuildPlan(src, New OrganizeOptions With {
+            .DestinationRoot = dest}, DateTime.Now)
+        Planner.ApplyExclusions(plan, New List(Of String) From {
+            Path.Combine(src, "keep.png")})
+        Dim keep = plan.First(Function(i) i.FileName = "keep.png")
+        Check("除外 個別除外が反映", keep.Excluded AndAlso Not keep.IsMovable)
+        CheckEqual("除外 表示ラベル", "除外(手動)", keep.ActionLabel)
+        Check("除外 移動可能は1件", Planner.MovableCount(plan) = 1)
+        Dim result = Executor.ExecutePlan(plan, journalDir)
+        Check("除外 除外分は移動しない", result.MovedCount = 1 AndAlso
+              File.Exists(Path.Combine(src, "keep.png")) AndAlso
+              File.Exists(Path.Combine(dest, "文書", "move.pdf")))
+        ' 除外を外せば再び対象になる
+        Planner.ApplyExclusions(plan, New List(Of String)())
+        Check("除外 解除で対象に戻る", Not keep.Excluded)
+    End Sub
+
+    ' ---------- 使用中除外・自動リネーム・再試行 ----------
+
+    Private Sub TestInUseAndRetry(work As String)
+        Dim src = Path.Combine(work, "inuse-src")
+        Dim dest = Path.Combine(work, "inuse-dest")
+        Dim journalDir = Path.Combine(work, "inuse-journal")
+        Dim lockedPath = MakeFile(src, "locked.png", "locked")
+        MakeFile(src, "free.pdf", "free")
+        Using holder = File.Open(lockedPath, FileMode.Open, FileAccess.ReadWrite,
+                                 FileShare.None)
+            Check("使用中 ロック判定", FileSafety.IsInUse(lockedPath))
+            Check("使用中 通常ファイルは対象",
+                  Not FileSafety.IsInUse(Path.Combine(src, "free.pdf")))
+            Dim plan = Planner.BuildPlan(src, New OrganizeOptions With {
+                .DestinationRoot = dest}, DateTime.Now)
+            Dim locked = plan.First(Function(i) i.FileName = "locked.png")
+            Check("使用中 プレビューで除外",
+                  locked.Action = PlanAction.SkipInUse AndAlso Not locked.IsMovable)
+            Dim result = Executor.ExecutePlan(plan, journalDir,
+                                              maxAttempts:=2,
+                                              retryDelayMilliseconds:=10)
+            Check("使用中 使用中は移動せず他は移動",
+                  result.MovedCount = 1 AndAlso File.Exists(lockedPath))
+        End Using
+        Check("使用中 解放後は対象", Not FileSafety.IsInUse(lockedPath))
+        Check("使用中 書き込み完了判定",
+              FileSafety.IsWriteSettled(lockedPath, 10))
+        Check("使用中 途中拡張子は未完了",
+              Not FileSafety.IsWriteSettled(
+                  MakeFile(src, "data.zip.crdownload", "partial"), 0))
+
+        ' 実行時に同名が増えていたら自動リネームして再試行で成功する
+        Dim src2 = Path.Combine(work, "retry-src")
+        Dim dest2 = Path.Combine(work, "retry-dest")
+        MakeFile(src2, "photo.png", "new")
+        Dim plan2 = Planner.BuildPlan(src2, New OrganizeOptions With {
+            .DestinationRoot = dest2}, DateTime.Now)
+        MakeFile(Path.Combine(dest2, "画像"), "photo.png", "existing")
+        Dim result2 = Executor.ExecutePlan(plan2, journalDir,
+                                           maxAttempts:=3,
+                                           retryDelayMilliseconds:=10)
+        Check("再試行 同名は自動リネーム",
+              result2.MovedCount = 1 AndAlso
+              File.ReadAllText(Path.Combine(dest2, "画像", "photo (2).png")) = "new" AndAlso
+              File.ReadAllText(Path.Combine(dest2, "画像", "photo.png")) = "existing")
+
+        ' 使用中のまま実行したら再試行して失敗として残る(消えない)
+        Dim src3 = Path.Combine(work, "retry2-src")
+        Dim dest3 = Path.Combine(work, "retry2-dest")
+        Dim locked2 = MakeFile(src3, "busy.png", "busy")
+        Dim plan3 = Planner.BuildPlan(src3, New OrganizeOptions With {
+            .DestinationRoot = dest3, .SkipInUseFiles = False}, DateTime.Now)
+        Using holder = File.Open(locked2, FileMode.Open, FileAccess.ReadWrite,
+                                 FileShare.None)
+            Dim result3 = Executor.ExecutePlan(plan3, journalDir,
+                                               maxAttempts:=2,
+                                               retryDelayMilliseconds:=10)
+            Check("再試行 使用中は失敗として残り消えない",
+                  result3.MovedCount = 0 AndAlso result3.FailedCount = 1 AndAlso
+                  result3.RetriedCount >= 1 AndAlso File.Exists(locked2))
+        End Using
+    End Sub
+
+    ' ---------- 移動履歴とワンクリックUndo ----------
+
+    Private Sub TestMoveHistory(work As String)
+        Dim src = Path.Combine(work, "hist-src")
+        Dim dest = Path.Combine(work, "hist-dest")
+        Dim journalDir = Path.Combine(work, "hist-journal")
+        MakeFile(src, "a.png", "a")
+        Dim plan1 = Planner.BuildPlan(src, New OrganizeOptions With {
+            .DestinationRoot = dest}, DateTime.Now)
+        Dim result1 = Executor.ExecutePlan(plan1, journalDir)
+        Threading.Thread.Sleep(20)
+        MakeFile(src, "b.pdf", "b")
+        Dim plan2 = Planner.BuildPlan(src, New OrganizeOptions With {
+            .DestinationRoot = dest}, DateTime.Now)
+        Dim result2 = Executor.ExecutePlan(plan2, journalDir)
+
+        Dim history = Executor.ListJournals(journalDir)
+        Check("履歴 2件を新しい順に一覧", history.Count = 2 AndAlso
+              history(0).JournalPath = result2.JournalPath)
+        Check("履歴 件数と対象フォルダ", history(0).EntryCount = 1 AndAlso
+              history(0).SourceFolder = Path.GetFullPath(src) AndAlso
+              Not history(0).IsFullyUndone)
+        CheckEqual("履歴 最新は未Undo分", result2.JournalPath,
+                   Executor.LatestJournalPath(journalDir))
+
+        ' 履歴から選んでワンクリックで戻す
+        Dim undo = Executor.Undo(history(0).JournalPath)
+        Check("履歴 選んだ実行をUndo", undo.MovedCount = 1 AndAlso
+              File.Exists(Path.Combine(src, "b.pdf")))
+        Dim after = Executor.ListJournals(journalDir)
+        Check("履歴 Undo済み表示", after(0).IsFullyUndone AndAlso
+              after(0).UndoneAt <> "")
+        CheckEqual("履歴 次の最新は前回分", result1.JournalPath,
+                   Executor.LatestJournalPath(journalDir))
+        ' 二重Undoは移動しない
+        Dim again = Executor.Undo(history(0).JournalPath)
+        Check("履歴 二重Undo防止", again.MovedCount = 0 AndAlso
+              File.Exists(Path.Combine(src, "b.pdf")))
+        Check("履歴 空フォルダは空一覧",
+              Executor.ListJournals(Path.Combine(work, "no-journal-dir")).Count = 0)
     End Sub
 
     ' ---------- 移動+Undo ----------
@@ -242,12 +431,16 @@ Public Module SelfTestRunner
         Dim path = IO.Path.Combine(outputDir, "settings-test.json")
         SettingsStore.Save(path, New AppSettings With {
             .SourceFolder = "C:\Sample\Downloads", .DestinationRoot = "D:\Sample\Sorted",
-            .GroupByYearMonth = True, .Collision = 1, .MinAgeDays = 14})
+            .GroupByYearMonth = True, .Collision = 1, .MinAgeDays = 14,
+            .ExtensionRules = New List(Of ExtensionRule) From {
+                New ExtensionRule With {.Extension = ".psd",
+                                        .DestinationSubfolder = "デザイン素材"}}})
         Dim loaded = SettingsStore.Load(path)
         Check("設定 保存往復", loaded.SourceFolder = "C:\Sample\Downloads" AndAlso
               loaded.DestinationRoot = "D:\Sample\Sorted" AndAlso
               loaded.GroupByYearMonth AndAlso loaded.Collision = 1 AndAlso
-              loaded.MinAgeDays = 14)
+              loaded.MinAgeDays = 14 AndAlso loaded.ExtensionRules.Count = 1 AndAlso
+              loaded.ExtensionRules(0).DestinationSubfolder = "デザイン素材")
         File.WriteAllText(path, "{broken json", New UTF8Encoding(False))
         Dim fallback = SettingsStore.Load(path)
         Check("設定 壊れたJSONは既定値", fallback IsNot Nothing AndAlso fallback.MinAgeDays = 0)
@@ -257,6 +450,8 @@ Public Module SelfTestRunner
         Check("版 無料版である", EditionGate.Current = Edition.Free AndAlso Not EditionGate.IsPro)
         Check("版 対象フォルダ上限1", EditionGate.MaxSourceFolders = 1)
         Check("版 プレビューとUndoは可", EditionGate.CanPreview AndAlso EditionGate.CanUndo)
+        Check("版 拡張子ルールと移動履歴は両版",
+              EditionGate.CanExtensionRules AndAlso EditionGate.CanMoveHistory)
         Check("版 監視・ルール・重複・履歴は有料版のみ",
               Not EditionGate.CanWatchFolder AndAlso Not EditionGate.CanCustomRules AndAlso
               Not EditionGate.CanDuplicateDetect AndAlso Not EditionGate.CanHistory)

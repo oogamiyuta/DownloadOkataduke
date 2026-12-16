@@ -51,6 +51,20 @@ Public Module EditionGate
         End Get
     End Property
 
+    ''' <summary>拡張子ごとの振り分けルール編集(両版)。</summary>
+    Public ReadOnly Property CanExtensionRules As Boolean
+        Get
+            Return True
+        End Get
+    End Property
+
+    ''' <summary>移動履歴の一覧とワンクリックUndo(両版)。</summary>
+    Public ReadOnly Property CanMoveHistory As Boolean
+        Get
+            Return True
+        End Get
+    End Property
+
     ' --- 有料版のみ(無料版では案内表示だけ) ---
     Public ReadOnly Property CanWatchFolder As Boolean
         Get
