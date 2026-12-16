@@ -10,6 +10,8 @@ Public Class AppSettings
     ''' <summary>0=連番付与、1=スキップ(CollisionPolicy)。</summary>
     Public Property Collision As Integer = 0
     Public Property MinAgeDays As Integer = 0
+    ''' <summary>拡張子ごとの振り分けルール(ユーザーが編集・保存できる)。</summary>
+    Public Property ExtensionRules As New List(Of ExtensionRule)()
 End Class
 
 Public Module SettingsStore
@@ -30,7 +32,12 @@ Public Module SettingsStore
             If Not String.IsNullOrWhiteSpace(path) AndAlso File.Exists(path) Then
                 Dim settings = JsonSerializer.Deserialize(Of AppSettings)(
                     File.ReadAllText(path, Encoding.UTF8), JsonOptions)
-                If settings IsNot Nothing Then Return settings
+                If settings IsNot Nothing Then
+                    If settings.ExtensionRules Is Nothing Then
+                        settings.ExtensionRules = New List(Of ExtensionRule)()
+                    End If
+                    Return settings
+                End If
             End If
         Catch
             ' 壊れた設定は既定値で起動する(上書き保存で直る)

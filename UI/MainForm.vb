@@ -20,6 +20,8 @@ Public Class MainForm
     Private ReadOnly _status As New Label()
 
     Private _plan As List(Of PlanItem)
+    Private _extensionRules As New List(Of ExtensionRule)()
+    Private _updatingChecks As Boolean = False
 
     Public Sub New()
         Text = $"ダウンロードお片付け ({EditionGate.DisplayName})"
@@ -33,6 +35,7 @@ Public Class MainForm
                              SettingsStore.DefaultDownloadsFolder(), settings.SourceFolder)
         _destBox.Text = If(String.IsNullOrWhiteSpace(settings.DestinationRoot),
                            _sourceBox.Text, settings.DestinationRoot)
+        _extensionRules = ExtensionRuleEngine.CloneRules(settings.ExtensionRules)
         _groupCheck.Checked = settings.GroupByYearMonth
         _minAgeBox.Value = Math.Max(0, Math.Min(3650, settings.MinAgeDays))
 
@@ -89,6 +92,12 @@ Public Class MainForm
         _undoButton.AutoSize = True
         AddHandler _undoButton.Click, AddressOf OnUndo
         buttons.Controls.Add(_undoButton)
+        Dim historyButton As New Button With {.Text = "移動履歴", .AutoSize = True}
+        AddHandler historyButton.Click, AddressOf OnShowHistory
+        buttons.Controls.Add(historyButton)
+        Dim ruleButton As New Button With {.Text = "拡張子ルール設定", .AutoSize = True}
+        AddHandler ruleButton.Click, AddressOf OnEditExtensionRules
+        buttons.Controls.Add(ruleButton)
         If Not EditionGate.IsPro Then
             Dim proButton As New Button With {
                 .Text = "有料版のご案内", .AutoSize = True}
@@ -96,7 +105,7 @@ Public Class MainForm
                 Sub(sender, e) MessageBox.Show(
                     "有料版では次の機能が使えます。" & vbLf &
                     "・フォルダ監視による自動分類" & vbLf &
-                    "・カスタムルール(拡張子・名前パターン・経過日数)" & vbLf &
+                    "・カスタムルール(名前パターン・経過日数)と分類ルールプロファイル" & vbLf &
                     "・重複ファイル検出(サイズ+ハッシュ)" & vbLf &
                     "・複数対象フォルダ、実行履歴" & vbLf & vbLf &
                     "BOOTHで販売予定です。",
@@ -108,6 +117,8 @@ Public Class MainForm
         _list.View = View.Details
         _list.FullRowSelect = True
         _list.GridLines = True
+        _list.CheckBoxes = True
+        AddHandler _list.ItemCheck, AddressOf OnItemCheck
         _list.Columns.Add("ファイル名", 260)
         _list.Columns.Add("分類", 110)
         _list.Columns.Add("移動先", 340)
@@ -151,17 +162,56 @@ Public Class MainForm
             .GroupByYearMonth = _groupCheck.Checked,
             .Collision = If(_collisionCombo.SelectedIndex = 1,
                             CollisionPolicy.Skip, CollisionPolicy.RenameSequential),
-            .MinAgeDays = CInt(_minAgeBox.Value)}
+            .MinAgeDays = CInt(_minAgeBox.Value),
+            .ExtensionRules = ExtensionRuleEngine.CloneRules(_extensionRules)}
     End Function
+
+    Private Sub OnEditExtensionRules(sender As Object, e As EventArgs)
+        Using form As New ExtensionRuleEditForm(_extensionRules)
+            If form.ShowDialog(Me) = DialogResult.OK Then
+                _extensionRules = ExtensionRuleEngine.CloneRules(form.Rules)
+                SaveSettings()
+                _status.Text = $"拡張子ルールを{_extensionRules.Count}件保存しました。" &
+                               "「プレビュー」で反映を確認してください。"
+            End If
+        End Using
+    End Sub
+
+    Private Sub OnShowHistory(sender As Object, e As EventArgs)
+        Using form As New MoveHistoryForm()
+            form.ShowDialog(Me)
+            If form.DidUndo Then OnPreview(sender, e)
+        End Using
+    End Sub
+
+    Private Sub OnItemCheck(sender As Object, e As ItemCheckEventArgs)
+        If _updatingChecks OrElse _plan Is Nothing Then Return
+        Dim item = TryCast(_list.Items(e.Index).Tag, PlanItem)
+        If item Is Nothing OrElse item.Action <> PlanAction.Move Then
+            e.NewValue = CheckState.Unchecked
+            Return
+        End If
+        item.Excluded = (e.NewValue = CheckState.Unchecked)
+        BeginInvoke(Sub() RefreshExecuteState())
+    End Sub
+
+    Private Sub RefreshExecuteState()
+        If _plan Is Nothing Then Return
+        Dim moveCount = Planner.MovableCount(_plan)
+        Dim excludedCount = Enumerable.Count(
+            _plan, Function(p) p.Action = PlanAction.Move AndAlso p.Excluded)
+        _executeButton.Enabled = moveCount > 0
+        _status.Text = $"プレビュー: 移動 {moveCount}件" &
+                       If(excludedCount > 0, $" / 手動除外 {excludedCount}件", "") &
+                       $" / スキップ {_plan.Count - moveCount - excludedCount}件。" &
+                       "チェックを外すとそのファイルだけ除外できます。"
+    End Sub
 
     Private Sub OnPreview(sender As Object, e As EventArgs)
         Try
             _plan = Planner.BuildPlan(_sourceBox.Text.Trim(), CurrentOptions(), DateTime.Now)
             ShowPlan(_plan)
-            Dim moveCount = Enumerable.Count(_plan, Function(p) p.Action = PlanAction.Move)
-            _executeButton.Enabled = moveCount > 0
-            _status.Text = $"プレビュー: 移動 {moveCount}件 / スキップ {_plan.Count - moveCount}件。" &
-                           "内容を確認してから「実行」を押してください。"
+            RefreshExecuteState()
         Catch ex As Exception
             _plan = Nothing
             _executeButton.Enabled = False
@@ -171,10 +221,13 @@ Public Class MainForm
     End Sub
 
     Private Sub ShowPlan(plan As List(Of PlanItem))
+        _updatingChecks = True
         _list.BeginUpdate()
         _list.Items.Clear()
         For Each item In plan
             Dim row As New ListViewItem(item.FileName)
+            row.Tag = item
+            row.Checked = item.IsMovable
             row.SubItems.Add(item.Category)
             row.SubItems.Add(If(item.DestinationPath, ""))
             row.SubItems.Add(FormatSize(item.SizeBytes))
@@ -187,11 +240,13 @@ Public Class MainForm
             _list.Items.Add(row)
         Next
         _list.EndUpdate()
+        _updatingChecks = False
     End Sub
 
     Private Sub OnExecute(sender As Object, e As EventArgs)
         If _plan Is Nothing Then Return
-        Dim moveCount = Enumerable.Count(_plan, Function(p) p.Action = PlanAction.Move)
+        Dim moveCount = Planner.MovableCount(_plan)
+        If moveCount = 0 Then Return
         Dim answer = MessageBox.Show(
             $"{moveCount}件のファイルを分類フォルダへ移動します。{vbLf}" &
             "削除はしません。実行後は「直前の実行を元に戻す」で戻せます。" & vbLf &
@@ -239,13 +294,18 @@ Public Class MainForm
         End Try
     End Sub
 
-    Private Sub HandleFormClosing(sender As Object, e As FormClosingEventArgs)
+    Private Sub SaveSettings()
         SettingsStore.Save(SettingsStore.DefaultSettingsPath(), New AppSettings With {
             .SourceFolder = _sourceBox.Text.Trim(),
             .DestinationRoot = _destBox.Text.Trim(),
             .GroupByYearMonth = _groupCheck.Checked,
             .Collision = _collisionCombo.SelectedIndex,
-            .MinAgeDays = CInt(_minAgeBox.Value)})
+            .MinAgeDays = CInt(_minAgeBox.Value),
+            .ExtensionRules = ExtensionRuleEngine.CloneRules(_extensionRules)})
+    End Sub
+
+    Private Sub HandleFormClosing(sender As Object, e As FormClosingEventArgs)
+        SaveSettings()
     End Sub
 
     Public Shared Function FormatSize(bytes As Long) As String

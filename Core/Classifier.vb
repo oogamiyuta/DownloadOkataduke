@@ -56,6 +56,16 @@ Public Module Classifier
         Return CategoryOther
     End Function
 
+    ''' <summary>
+    ''' 拡張子ルールを優先して分類する。ルールに一致しなければ標準分類。
+    ''' </summary>
+    Public Function Classify(fileName As String,
+                             rules As IEnumerable(Of ExtensionRule)) As String
+        Dim fromRule = ExtensionRuleEngine.ResolveSubfolder(fileName, rules)
+        If Not String.IsNullOrWhiteSpace(fromRule) Then Return fromRule
+        Return Classify(fileName)
+    End Function
+
     ''' <summary>ダウンロード途中とみなす拡張子か。</summary>
     Public Function IsIncomplete(fileName As String) As Boolean
         If String.IsNullOrWhiteSpace(fileName) Then Return False

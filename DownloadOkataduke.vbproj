@@ -12,9 +12,9 @@
     <OptionExplicit>On</OptionExplicit>
     <OptionInfer>On</OptionInfer>
     <Nullable>disable</Nullable>
-    <Version>1.0.0</Version>
-    <AssemblyVersion>1.0.0.0</AssemblyVersion>
-    <FileVersion>1.0.0.0</FileVersion>
+    <Version>1.1.0</Version>
+    <AssemblyVersion>1.1.0.0</AssemblyVersion>
+    <FileVersion>1.1.0.0</FileVersion>
     <Product>ダウンロードお片付け (無料版)</Product>
     <Description>ダウンロードフォルダのファイルを拡張子と更新日で分類フォルダへ移動するツール「ダウンロードお片付け」無料版</Description>
   </PropertyGroup>
